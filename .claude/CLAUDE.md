@@ -118,23 +118,28 @@ ros2 service call /replanner/start std_srvs/srv/Trigger {}
   `path_update.PathUpdater` and BlueBoat-Belief's core when they sit beside this repo. It imports
   them with bytecode writing off, so nothing is written into their trees.
 
-## 6. Status (2026-11-18; details in `docs/HANDOVER.md`)
-- Built: core, executor, node, emulator node, launch files. Gate **294 passed, 0 failed,
-  0 skipped** (2026-11-18); `colcon test` runs it.
+## 6. Status (2026-12-03; details in `docs/HANDOVER.md`)
+- Built: core, executor, node, emulator node, launch files. Gate **303 passed, 0 failed,
+  0 skipped** (2026-12-03); `colcon test` runs it.
 - The node's clock (2026-11-18, RQ-1): parameter `time_source` `wall` (default, byte-identical
   records, gate [26]) | `ros` (node clock); launch arguments `use_sim_time`, `time_source`. In
-  Gazebo `use_sim_time:=true time_source:=ros` (MATH §11.3, `LOCAL_CHECKLIST.md` L-G).
+  Gazebo `use_sim_time:=true time_source:=ros` (MATH §11.3, `LOCAL_CHECKLIST.md` L-G). In that
+  mode the decision time is counted in path seconds (wall seconds × the measured speed of the
+  simulation; owner, 2026-12-03); on the boat in wall seconds.
 - Dev loop on BlueBoat-Belief's own core, its missions executed by the node's executor
   (40 stored missions re-run on it are identical): C2 frozen, 690 missions + 150
   (`docs/DEVLOOP.md` §5).
   In this loop only: at the full budget no adaptive condition is distinguishable from C2;
   mid-mission and under a budget cut they are ahead; the aspect model shows no effect
   (C4 = C4_iso).
-- Under ROS: only on an isolated graph beside Belief's node with made-up inputs, on the code
-  of 2026-11-12 (`docs/LOCAL_CHECKLIST.md` L-X). Built into `~/ros2_ws/install` (2026-11-18).
+- Under ROS: on an isolated graph beside Belief's node with made-up inputs, last on srv11 on
+  2026-12-03 on the present code, 42 checks, 0 failed (`docs/LOCAL_CHECKLIST.md` L-X). Built into `~/ros2_ws/install` (2026-11-18).
 - In Gazebo once, 2026-11-18 (L-G1): a C2 development run in a built world beside Control's
   node, Belief, Perception (dummy) and the GCS, `use_sim_time:=true time_source:=ros`; first path
-  accepted, plan to `done`, no stale input through the render holds. Never on the boat; C4 and
-  the stop test in Gazebo not yet (L-G2, L-G3).
-- Uncommitted on 2026-11-18 (session 13, for the owner to commit): `time_source`, its launch
-  arguments, gate [26], the documents. Package code before it: `2f84a46`.
+  accepted, plan to `done`, no stale input through the render holds. Two partial runs with the
+  trained detector on srv11, 2026-12-02 (C2, C4): no C4 path update was sent (decisions of
+  4.2–6.8 s). Never on the boat; a C4 path update and the stop test in Gazebo not yet (L-G2, L-G3).
+- For E4 on srv11 the adaptive condition is **C4_depth1** (owner's rule, HANDOVER §4 item 1); the
+  class → family map is given (RQ-6) and lives in the mission files.
+- Uncommitted on 2026-12-03 (for the owner to commit): the path-second rule, the clean exit on
+  SIGTERM, `test/ros_graph_check.py`, the documents. Committed before it: `7630c77`.

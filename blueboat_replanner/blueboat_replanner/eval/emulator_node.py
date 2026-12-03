@@ -40,6 +40,11 @@ try:
 except ImportError:
     rclpy = None
     Node = object
+try:
+    from rclpy.executors import ExternalShutdownException
+except ImportError:            # no rclpy, or the gate's fake rclpy: nothing more to catch
+    class ExternalShutdownException(Exception):
+        """Stand-in for rclpy's exception of that name (raised by `spin` on SIGTERM)."""
 
 from .emulator import (ImageCutter, LookTracker, TurnRate, image_stride_m, reported_class,
                        side_offsets)
@@ -215,8 +220,13 @@ def main(args=None):
     node = EmulatorNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass                    # SIGINT or SIGTERM: flush what is held, then leave
+    except Exception:           # noqa: BLE001 - re-raised unless it is the shutdown itself
+        # SIGTERM between two waits: rclpy raises RCLError ("the given context is not valid")
+        # instead of ExternalShutdownException
+        if rclpy.ok():
+            raise
     finally:
         try:
             node.flush()

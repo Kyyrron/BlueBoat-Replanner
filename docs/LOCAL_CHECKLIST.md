@@ -76,6 +76,19 @@ turns) → L-G1…L-G4 (Gazebo missions) → L-B5/L-B6/L-B7 (latency, model, dev
      decisions (`missed_lead`, lead left down to 0.56 path-s) and sent none of them.** 2 other
      requests were still refused, because a path clock ten times faster than real time breaks
      the bound the rule relies on (τ advances by at most 1 path-s per second).
+- **Since 2026-12-03** (found on srv11, 2026-12-02, with four simulations beside the check):
+  - the [R3] mission's decision allowance is counted in path seconds, `t_decide_s` = 2 s × the
+    speed-up (20 path-s at ×10). Before, one tick was already 2 path seconds at ×10, and on a busy
+    machine the lead was used up before the policy ran: the decision was dropped (`missed_lead`)
+    and four checks failed, once in three runs;
+  - the `BeliefGrid` endpoints are read once discovery shows both (up to 15 s): the nodes are
+    listed before their endpoints are;
+  - both nodes of this package end cleanly on SIGTERM too. `ros2 launch` started with a terminal
+    on its standard input (inside tmux) does not pass a SIGINT on and sends SIGTERM 5 s later;
+    the nodes then ended with a traceback and exit code 1, which failed the two shutdown checks.
+  - **Result on srv11, 2026-12-03, on this code, started inside tmux, four simulations running
+    beside: 42 checks, 0 failed, in two runs.** C4 in [R7]: 9 decisions, mean 0.87–0.90 s, slowest
+    2.46–2.48 s, 2 return visits sent and accepted, 1 dropped as late, none refused.
 - **Not covered:** Control's node and its real timing; Gazebo; simulated time; a real sonar
   image; Perception; image records; a node that joins long after Belief; the decision time on a
   machine loaded by a simulator; `class_info:=true`; a built world.
@@ -115,8 +128,11 @@ turns) → L-G1…L-G4 (Gazebo missions) → L-B5/L-B6/L-B7 (latency, model, dev
   ros2 service type /blueboat/update_path
   ```
   Both must match Control's `docs/PATH_UPDATE_INTERFACE.md` §2–§4 (fields of E-02).
-- [ ] L-C4 Check progress and event QoS: `ros2 topic info -v /blueboat/path_progress` (reliable,
-  volatile, depth 10) and `/blueboat/path_update_event` (reliable, depth 50).
+- [ ] L-C4 Check progress and event QoS: `ros2 topic info -v /blueboat/path_progress` and
+  `/blueboat/path_update_event`: both RELIABLE and VOLATILE. The queue depth (10 and 50) cannot be
+  read there: the command prints `History (Depth): UNKNOWN`, because DDS discovery does not carry
+  it. Read it in Control's code (`master_control`'s two publishers) and in this node's
+  subscriptions (`ros/replanner_node.py`).
 
 ## L-B Belief (contract `belief_grid/0`)
 
@@ -152,6 +168,11 @@ turns) → L-G1…L-G4 (Gazebo missions) → L-B5/L-B6/L-B7 (latency, model, dev
 
 ## L-K Kinematics
 
+Measured once in Gazebo on 2026-12-02 (world `provincetown_harbour-l8-s16001`, `harbour_chop`,
+`thrust_gain:=[0.3805,0.6055]`; nine runs, MPC, PID and LoS at 0.3 / 0.4 / 0.5 m/s, and two field
+logs for L-K2): `~/ros2_ws/sim_runs/integration_22/04_lk/LK_TABLE.md` and `REPORT_22.md` §5.1.
+No parameter was changed from it. The boxes stay open until the owner accepts the values.
+
 - [ ] L-K1 Measure turn time and settle time in Gazebo. Use a replanner run with arcs of radius
   1.5 / 3 / 6 m at 0.3 / 0.4 m/s, for PID, LoS and MPC. Measure the cross-track error after the
   arc and the time until |xte| < 0.3 m. Record both in `docs/` with the run ids.
@@ -171,9 +192,14 @@ turns) → L-G1…L-G4 (Gazebo missions) → L-B5/L-B6/L-B7 (latency, model, dev
 - [ ] L-C6 (DESIGN §5.3) **Stop semantics, live.**
   1. In a replanner run, call `/replanner/stop`. Expect the status sequence `stop_requested` →
      `stop_accepted` → `stopped_holding`, with Control's `end_reached` for the stop id.
-  2. Repeat while a manual target is engaged. Expect the truncation refused with
-     `operator_override`, status `stop_rejected` with `stop_in_effect: false`, the old path
-     unchanged in progress, and a retry after release.
+  2. Repeat while a manual target is engaged. What the executor's code does (`ros/executor.py`
+     `tick`, `stop`, `_try_stop`; not yet seen in Gazebo): the override itself already sets the
+     status to `disarmed`; `/replanner/stop` then gives `stop_requested`, and **no request is
+     sent while Control's progress says it would refuse** (`refusal_now`); the old path stays
+     unchanged in progress; after release the stop is sent: `stop_accepted` → `stopped_holding`.
+     `stop_rejected` with `stop_in_effect: false` appears only when Control refuses the stop
+     request itself `stop_retries` (3) times, for example an override engaged between the
+     progress message and the request.
   3. Engage arrows during `running`. Expect status `disarmed`, and no request after release until
      `/replanner/start`.
 
@@ -289,16 +315,35 @@ terminals, each sourced with `source ~/ros2_ws/env.sh`:
 ```bash
 cd ~/ros2_ws/src/BlueBoat-SideScanSonar
 python3 tools/sim_record/record_run.py --world <world folder> --trajectory <MCS path of the world> \
-    --sensor harbour_fast --name <run> --rtf 2.0 --waves harbour_chop --controller MPC \
+    --sensor harbour_fast --name <run> --rtf <2.0 | 0.5 on srv11> --waves harbour_chop --controller MPC \
     --out ~/ros2_ws/sim_runs/pipeline_dev --private-data-root \
-    --extra path_source:=replanner sonar_fouling:=<the world's metadata run.sonar_fouling>
+    --extra path_source:=replanner sonar_fouling:=<the world's metadata run.sonar_fouling> \
+            spawn_yaw:=<the hold heading, rad ENU> thrust_gain:=[0.3805,0.6055]
 ```
-The `--trajectory` is only what the launch requires (`trajectory_file`); nothing follows it. When the
-recorder's log says "path deployed":
+- `--rtf`: 2.0 was the laptop's value. **On srv11 it fails the ping-timing rule; use 0.5** (the
+  value of the data campaigns there), and judge the run with
+  `sim_acceptance/01_sonar_physics/throughput/live_summary.py`.
+- `spawn_yaw`: the heading the boat is spawned with (default 0). The boat holds at the world's
+  spawn until the first path, and the plan starts from the pose it has at `/replanner/start`. Give
+  the heading the mission was laid out for; the hold position must be inside the mission polygon.
+  **The heading at the start is not the spawn heading:** on 2026-12-02 two runs spawned at −5° had
+  first-plan headings of +59° and +38° about 40 simulated seconds later (cause not examined), so
+  their first manoeuvres and budgets differed (3083 and 3120 s).
+- `thrust_gain`: the owner's value for the FIT seas (`harbour_chop`, `field_matched`).
+
+The `--trajectory` is only what the launch requires (`trajectory_file`); nothing follows it.
+Belief's area is the mission polygon plus 20 m, the sonar's range (owner, 2026-12-03; Belief
+`DESIGN.md` D-13), written once per mission by Belief's own tool:
 ```bash
-ros2 launch blueboat_belief belief_launch.py area_file:=<world folder> use_sim_time:=true \
-    record_inputs:=true data_dir:=<run folder>
+ros2 run blueboat_belief blueboat-belief-make-area --out <area.yaml> --from-mission <abs mission.yaml> \
+    --margin-m 20 --anchor <the world's geo_anchor: lat0 lon0>
 ```
+When the recorder's log says "path deployed":
+```bash
+ros2 launch blueboat_belief belief_launch.py area_file:=<area.yaml> use_sim_time:=true \
+    record_inputs:=true data_dir:=<run folder> config:=<belief yaml of the detector>
+```
+(`config`: the detector's `detector.class_names`, and `detector.ignore_classes: [dummy_center, debris]`.)
 ```bash
 ros2 launch blueboat_replanner replanner_launch.py mission_file:=<abs mission_c2.yaml> \
     use_sim_time:=true time_source:=ros data_dir:=<run folder>
@@ -316,8 +361,10 @@ runs slowed (`real_time_factor`) and Gazebo is paused while a slow ping renders 
 quay), so on the wall clock Control's 10 Hz progress (simulated time) looks stale below half real
 speed and during every pause, and no path is sent (the gate's [26] shows it). The tick and status
 timers are rclpy's, on the node clock in either mode: under `use_sim_time` there is no tick while
-Gazebo is paused. The decision time stays wall (`time.perf_counter`); with the simulation at or
-below real time, ageing `min_change_point` by it is conservative. On the boat keep the defaults
+Gazebo is paused. The decision time is measured in wall seconds (`time.perf_counter`) and, in
+this mode, counted in path seconds: wall seconds × the simulated seconds per wall second the node
+measures from its ticks (MATH §11.3; `timing.path_rate`, `timing.compute_path_s` in every
+decision record, `path_rate` in the status). On the boat keep the defaults
 (`use_sim_time:=false time_source:=wall`); `time_source:=ros` without `use_sim_time` is the system
 time and equals `wall`. The evidence horizon does not depend on the node's clock either way: it is
 converted through Control's (`ros_time`, τ) pairs (MATH §11.3). Check in L-G1 that
@@ -343,8 +390,12 @@ Mission file:
   of quays, pontoons and structures, and where the altitude stays inside the validated envelope
   (4.5–7.0 m, `SIM_VALIDITY_CONDITIONS.md` §2: depth ≤ 7.2 m with the 0.22 m transducer depth);
 - `planning_depth_m` = the depth over the polygon;
+- `class_families` = the owner's map of the detector's classes to the aspect families
+  (`REQUESTS.md` RQ-6), in the mission's `config` block;
 - the C2 settings come from `config/c2_tuned.yaml` (the node applies them);
-- `condition: C2`, then repeat with `condition: C4`.
+- `condition: C2`, then repeat with `condition: C4_depth1` (the adaptive condition chosen for
+  E4 on srv11, `HANDOVER.md` §4 item 1) and `condition: C4`.
+- One condition per simulation launch: Control takes a first path only while `awaiting_path`.
 
 - [x] L-G1 C2 mission. Expect `/replanner/status`: `waiting` → `starting` → `running` → `done`.
   Expect exactly one accepted request, progress `following` then `end_reached`, a run folder under
@@ -361,9 +412,16 @@ Mission file:
 - [ ] L-G2 C4 mission. Expect at least one `request_accepted` **during the run**, no refusal,
   `missed_lead` 0 or rare. The decision JSON must carry candidates with J/J2. The boat must
   actually fly the revisit leg: `/replanner/plan` must change, and `/blueboat/odom` must follow it.
+  **Not passed yet.** One C4 run on srv11 on 2026-12-02 (613 m of about 1550 m, stopped by its own
+  session; `~/ros2_ws/sim_runs/integration_22/REPORT_22.md`): four decisions, every one with
+  `source: stamp`, 4.2–6.8 s of computing each; three chose a return visit and all three were
+  dropped (`missed_lead`); no path update was sent. The decision time was then counted in wall
+  seconds; it is counted in path seconds since 2026-12-03.
 - [ ] L-G3 Stop test. During L-G2, call `ros2 service call /replanner/stop std_srvs/srv/Trigger {}`.
   Expect `stop_requested` → `stop_accepted` → `stopped_holding`. Repeat with a manual target
-  engaged: expect `stop_rejected` with `stop_in_effect: false` (L-C6).
+  engaged: expect `disarmed` at the override, `stop_requested` at the call with no request sent
+  while the override lasts, and `stop_accepted` → `stopped_holding` after release (L-C6 item 2
+  says when `stop_rejected` appears instead).
 - [ ] L-G4 Record the bag, time per decision, and τ vs wall time (0.5 m/s achieved, L-K3).
   Report everything as [DEMO] with the run id.
 - [x] L-G5 R-3 landed on 2026-11-18: L-G1…L-G4 run in a built world by default (above).

@@ -101,6 +101,13 @@ class Executor:
     # clock of its own: without one the decision time is not measured (None in the record).
     timer: object = None
     decision_times: list = field(default_factory=list)   # seconds per decision, this run
+    # Path seconds per second of `timer`, a callable given by the node only when its clock is
+    # /clock (the measured speed of the simulation against real time; MATH §11.3). The decision
+    # time is then counted in path seconds: compute time x this rate. None, or a reading that is
+    # None: timer seconds are path seconds (the boat, where the path parameter advances by at
+    # most 1 path-s per second).
+    path_rate: object = None
+    decision_path_times: list = field(default_factory=list)   # path seconds per decision
 
     # ------------------------------------------------------------------ inputs
     def on_progress(self, d: dict, now: float):
@@ -291,6 +298,7 @@ class Executor:
         self.stop_tries = 0
         self.stop_reason = ""
         self.decision_times = []
+        self.decision_path_times = []
         self.run += 1
         self.counter = 0
         self.start_at = now
@@ -562,11 +570,23 @@ class Executor:
         compute_s = float(self.timer() - t0) if t0 is not None else None
         if compute_s is not None:
             self.decision_times.append(compute_s)
+        # The decision time in path seconds (MATH §11.3). On the boat a timer second is at most a
+        # path second (Control's governor, E-14). Under /clock the path parameter advances by at
+        # most 1 path-s per SIMULATED second, so the node gives the measured simulated seconds
+        # per timer second and the compute time is scaled by it.
+        rate = self.path_rate() if self.path_rate is not None else None
+        if rate is not None and not (math.isfinite(rate) and rate >= 0.0):
+            rate = None
+        compute_path_s = None if compute_s is None or rate is None else compute_s * rate
+        if compute_path_s is not None:
+            self.decision_path_times.append(compute_path_s)
         # The pre-send check (DESIGN §5.2 rule 2). The node computes inside its callback, so the
-        # progress held here dates from BEFORE the computation. The path parameter advances by
-        # at most 1 path-s per second (Control's governor, E-14), so `min_change_point` is aged
-        # by the compute time: the conservative reading of "the latest progress".
+        # progress held here dates from BEFORE the computation: `min_change_point` is aged by
+        # the path seconds the computation took, the conservative reading of "the latest
+        # progress".
         aged = compute_s if compute_s is not None else 0.0
+        if compute_path_s is not None:
+            aged = compute_path_s
         mcp0 = self.progress.get("min_change_point")
         lead_left = (c - (mcp0 + aged)) if isinstance(mcp0, (int, float)) else None
         odom_ok = self.odom is not None and now - self.odom_at <= self.cfg.odom_max_age_s
@@ -614,6 +634,11 @@ class Executor:
                           # compute time, and c; a request needs at least latency_margin_s
                           "lead_left_s": lead_left},
                "request": None, "labels": self._labels(belief, dec.info)}
+        if compute_path_s is not None:
+            # counted in path seconds (a /clock run): the allowance is path seconds, so the
+            # comparison is made there; `compute_s` stays the wall measurement
+            rec["timing"].update(compute_path_s=compute_path_s, path_rate=rate,
+                                 over_allowance=bool(compute_path_s > self.cfg.t_decide_s))
         self.seq += 1
         if belief is None:
             rec["epoch"]["outcome"] = "stale_belief"
@@ -693,6 +718,13 @@ class Executor:
             "n": len(dt), "mean": sum(dt) / len(dt), "max": max(dt),
             "allowance_s": self.cfg.t_decide_s,
             "over_allowance": sum(1 for v in dt if v > self.cfg.t_decide_s)}
+        dp = self.decision_path_times
+        if timing is not None and dp:
+            # a /clock run: the same numbers in path seconds, and the count that decided sending
+            timing["path"] = {"n": len(dp), "mean": sum(dp) / len(dp), "max": max(dp),
+                              "over_allowance": sum(1 for v in dp if v > self.cfg.t_decide_s)}
+            timing["over_allowance"] = timing["path"]["over_allowance"]
+            timing["over_allowance_wall"] = sum(1 for v in dt if v > self.cfg.t_decide_s)
         return {"schema": "blueboat_replanner_end/1", "state": self.state,
                 "decision_time_s": timing,
                 "reason": self.reason, "terminal": self.state in TERMINAL,

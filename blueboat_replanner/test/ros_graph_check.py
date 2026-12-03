@@ -10,7 +10,10 @@ What is made up, by this script:
   node instead, which looks at a made-up world file);
 - Control: `/blueboat/path_progress` and the `/blueboat/update_path` service, answered by the
   dev loop's Control test double (`eval/control_stub.ControlStub`) behind the real service type.
-  The path parameter runs faster than real time (`--speedup`).
+  The path parameter runs faster than real time (`--speedup`). The decision allowance of the
+  [R3] mission is counted in path seconds: `t_decide_s` = 2 s x the speed-up, so the node
+  reserves the same 2 wall seconds for deciding as at real speed (at x10 a tick alone is 2 path
+  seconds, and a 2 path-s allowance was used up before the policy ran on a busy machine).
 So this is NOT Control running, NOT a simulation and NOT a sonar: it shows that the node, its
 QoS, its parameters, its service client, its records and its reading of Belief's live grid
 work under rclpy.
@@ -140,9 +143,11 @@ def main(argv=None) -> int:
 
     # ------------------------------------------------------------------ files
     mission_file = work / "mission.yaml"
+    # the decision allowance in path seconds at this speed-up: 2 wall seconds of deciding
+    allowance3 = 2.0 * max(1.0, args.speedup)
     mission_file.write_text(yaml.safe_dump({"mission": {
         "name": "roscheck", "condition": "C3", "areas": [AREA],
-        "config": {"planning_depth_m": 2.0}}}))
+        "config": {"planning_depth_m": 2.0, "t_decide_s": allowance3}}}))
     bel_prefix = Path(get_package_prefix("blueboat_belief"))
     rep_prefix = Path(get_package_prefix("blueboat_replanner"))
     area_file = work / "area.yaml"
@@ -379,10 +384,16 @@ def main(argv=None) -> int:
               f"{ {k: p.poll() for k, p in procs.items()} }; logs in {work}")
         if not (up and alive):
             return 1
-        sub = [i for i in node.get_subscriptions_info_by_topic("/belief_map/belief_grid")
-               if i.node_name == "replanner"]
-        pub = [i for i in node.get_publishers_info_by_topic("/belief_map/belief_grid")
-               if i.node_name == "belief_map"]
+        def grid_ends():
+            return ([i for i in node.get_subscriptions_info_by_topic("/belief_map/belief_grid")
+                     if i.node_name == "replanner"],
+                    [i for i in node.get_publishers_info_by_topic("/belief_map/belief_grid")
+                     if i.node_name == "belief_map"])
+
+        # the endpoints are read once discovery has shown both (up to 15 s on a busy machine:
+        # the nodes are listed before their endpoints are)
+        spin_until(lambda: all(len(e) == 1 for e in grid_ends()), 15.0, tick)
+        sub, pub = grid_ends()
         check("BeliefGrid: RELIABLE + TRANSIENT_LOCAL on both ends (replanner subscribes, "
               "belief_map publishes)", len(sub) == 1 and len(pub) == 1 and all(
                   i.qos_profile.reliability == ReliabilityPolicy.RELIABLE and
@@ -469,9 +480,12 @@ def main(argv=None) -> int:
               "score-conditional" in dec.get("labels", []) and
               abs(dec["inputs"]["odom_to_map"][0] - W_OFFSET[0]) < 0.05, f"{dec.get('labels')}")
         tm = dec.get("timing") or {}
-        check("the decision record carries its measured decision time and the allowance",
+        check("the decision record carries its measured decision time and the allowance (path "
+              f"seconds: {allowance3:g} at this speed-up); the decision fits it in path seconds",
               isinstance(tm.get("compute_s"), float) and tm["compute_s"] > 0.0 and
-              tm.get("allowance_s") == 2.0 and tm.get("over_allowance") is False, f"{tm}")
+              tm.get("allowance_s") == allowance3 and tm.get("over_allowance") is False and
+              tm["compute_s"] * args.speedup <= allowance3,
+              f"{tm}; {tm.get('compute_s', float('nan')) * args.speedup:.2f} path-s")
         check("/replanner/plan published once per accepted path", got["plans"] >= 2,
               str(got["plans"]))
         run_dir = Path(st.get("output_dir", ""))

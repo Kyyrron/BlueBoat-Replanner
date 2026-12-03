@@ -74,8 +74,8 @@ ros2 launch blueboat_replanner emulator_launch.py world_dir:=$HOME/worlds/<path>
 - `config/c2_tuned.yaml` is the frozen C2 baseline (line spacing, first-pass direction, interlacing).
 - Key defaults: speed 0.5 m/s, sonar range 20 m, turn radius 3 m. The aspect-model values in
   `classes:` are placeholders.
-- `class_families` (which aspect model each detector class uses) is empty on purpose: the owner
-  decides it.
+- `class_families` (which aspect model each detector class uses) is empty in the shipped file. The
+  owner's map for a detector goes into the mission file's `config:` block (`REQUESTS.md` RQ-6).
 
 ## 5. Topics
 

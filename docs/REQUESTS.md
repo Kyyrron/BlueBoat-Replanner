@@ -19,9 +19,20 @@ needed, why, and what it unblocks; the owner routes it.
   walls and no limits).
 - **Unblocks:** C2/C4 Gazebo missions in a built world (L-G1…L-G5) and every E4 run.
 
-### RQ-6 — owner: the class → aspect family map
+### RQ-6 — owner: the class → aspect family map — **answered 2026-12-03**
 
-- **Need:** the content of `class_families` in `config/replanner.yaml`: for each class name a
+- **Answer (owner, 2026-12-03), for the eight classes of the trial detector
+  `yolo26n-trial01-v2-s0`:** flat-faced: `plastic_box`, `concrete_block`; cylinder: `drum_200l`,
+  `pipe_steel`; isotropic: `tire_car`; lattice: `trap_pot`; soft: `net_bundle`; `debris`: no
+  return visit.
+- **How it is applied.** The planner's family rows are `block`, `pipe`, `cage`, `tyre`, `plate`
+  (MATH §6). Read as: flat-faced → `block`, cylinder → `pipe`, isotropic → `tyre`, lattice →
+  `cage`, soft → `plate` (isotropic, weak echo: the only row without an aspect window besides
+  `tyre`; this last reading was confirmed by the owner on 2026-12-03). `debris` gets no
+  entry: Belief ignores the class (`detector.ignore_classes`), so it never becomes a contact.
+  The map is written into each mission file's `config.class_families`; the shipped
+  `config/replanner.yaml` stays empty (gate [1]), so the dev loop is unchanged.
+- **Original need:** the content of `class_families` in `config/replanner.yaml`: for each class name a
   detector will report (the 29 World Builder types once a model is trained on them), the aspect
   family it belongs to (block, pipe, cage, tyre, plate) or none. Perception's `yolo.py` holds no
   class list: a detector's class names come from its weights.

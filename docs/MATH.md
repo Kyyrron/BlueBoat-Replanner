@@ -666,10 +666,28 @@ be simulated seconds: Control's progress is 10 Hz in simulated time, the ray-cas
 below real time and paused while a slow ping renders, so on the wall clock a 1 s freshness limit
 fails below half real speed and in every pause, and the 0.2 s pre-send limit fails sooner.
 Hence `use_sim_time:=true time_source:=ros` in Gazebo, the defaults on the boat (where
-`time_source: ros` without `use_sim_time` is the system time, the same as `wall`). The decision
-time stays a wall measurement (`time.perf_counter`): it ages `min_change_point` by at most one
-path-second per wall second spent, conservative when the simulation runs at or below real time
-(above it, the ageing would under-estimate). Records of a `ros` run carry `"time_source": "ros"`.
+`time_source: ros` without `use_sim_time` is the system time, the same as `wall`). Records of a
+`ros` run carry `"time_source": "ros"`.
+
+**The decision time in path seconds** (owner, 2026-12-03). The decision time T_c is measured in
+wall seconds (`time.perf_counter`). What the pre-send check needs is how far `min_change_point`
+moved meanwhile, in path seconds (DESIGN §5.2 rule 2):
+
+- **On the boat, and in every run on the wall clock:** τ advances by at most 1 path-s per second
+  (Control's governor, E-14), so the ageing is T_c.
+- **When the node clock is `/clock`** (`time_source: ros` with `use_sim_time`): τ advances by at
+  most 1 path-s per *simulated* second, so the ageing is **T_c · ρ**, with ρ the simulated
+  seconds that pass per wall second. The node measures ρ from its own ticks: (clock now − clock
+  at the oldest kept tick) / (wall now − wall then), over the last 20 wall seconds
+  (`RATE_WINDOW_S`), and gives no reading before 2 s of history. Without a reading the ageing is
+  T_c. A simulation at half real speed thus gives a decision the path time the boat would give
+  it; one faster than real time is charged more, not less.
+- T_decide (the trigger's allowance) and the latency margin are path seconds in both cases. The
+  record's `over_allowance` compares in the unit that was counted.
+- ρ is an average over the window. A render pause inside it lowers ρ; if the simulation then
+  runs faster while the policy computes, the request can reach Control with too little lead:
+  Control refuses it (`lead_too_short`) and the decision is taken again at the next decision
+  point. Nothing is ever sent on an assumed acceptance.
 
 **τ_h in the dev loop.** The dev loop runs the executor (DESIGN §5.4), so τ_h is read by the
 rule above. Its progress carries `ros_time` = T0 + τ, the clock of Belief's stamps there, and

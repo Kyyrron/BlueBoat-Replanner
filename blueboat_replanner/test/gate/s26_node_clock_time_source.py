@@ -48,8 +48,10 @@ def _node_run(mod, td, overrides, wall0=1000.0, dwall=1.0, sim0=None, dsim=1.0):
     _FakeNode.CLOCK["t"] = sim0 if sim0 is not None else 0.0
 
     def _perf():
+        # 1 ms per reading; in a simulated-clock run (`sim0` set) it also follows the fake wall
+        # clock, so the node's measurement of simulated seconds per wall second sees dsim / dwall
         perf["t"] += 0.001
-        return perf["t"]
+        return perf["t"] + ((wall["t"] - wall0) if sim0 is not None else 0.0)
 
     mod.time = _NS(time=lambda: wall["t"], strftime=lambda *a_, **k_: "2026_01_01-00_00_00",
                    perf_counter=_perf)
@@ -169,6 +171,46 @@ try:
         st_r = json.loads(files_r["end.json"])
         OUT26["ros_times"] = (sim_start <= st_r["wall_time"] <= sim_end + 1.0,
                               f"end.json wall_time {st_r['wall_time']} not on the node clock")
+        # ---- 2b. the decision time in path seconds: only when the node clock is /clock
+        decs_r = [json.loads(ln) for ln in files_r["decisions.jsonl"].splitlines()]
+        tm_r = decs_r[0]["timing"]
+        OUT26["path_rate"] = (
+            node_r.path_seconds and abs(tm_r.get("path_rate", -1.0) - 0.1) < 2e-3 and
+            abs(tm_r["compute_path_s"] - tm_r["compute_s"] * tm_r["path_rate"]) < 1e-12 and
+            tm_r["over_allowance"] is False and man_r.get("decision_time_unit") == "path_s" and
+            st_r["decision_time_s"]["path"]["n"] == 1 and
+            abs(st_r["decision_time_s"]["path"]["max"] - tm_r["compute_path_s"]) < 1e-12,
+            f"{tm_r} {man_r.get('decision_time_unit')} {st_r.get('decision_time_s')}")
+        with tempfile.TemporaryDirectory() as td_n:
+            node_n, _d, files_n, _p, _i = _node_run(rn26, td_n, {"time_source": "ros"}, wall0=1000.0,
+                                                    dwall=10.0, sim0=sim_start, dsim=1.0)
+            tm_n = json.loads(files_n["decisions.jsonl"].splitlines()[0])["timing"]
+            OUT26["path_only_sim"] = (
+                not node_n.path_seconds and node_n.ex.path_rate is None and
+                len(node_n._rate_hist) == 0 and "compute_path_s" not in tm_n and
+                json.loads(files_n["manifest.json"]).get("decision_time_unit") == "wall_s" and
+                not new_w[0].path_seconds and new_w[0].ex.path_rate is None and
+                len(new_w[0]._rate_hist) == 0, f"{tm_n}")
+        # the measurement itself: (wall, clock) pairs kept over RATE_WINDOW_S wall seconds
+        from collections import deque as _deque  # noqa: E402
+        h26 = node_r._rate_hist
+        span26 = h26[-1][0] - h26[0][0]
+        node_r._rate_hist = _deque([(0.0, 100.0), (10.0, 105.0)])
+        r_half = node_r._path_rate()
+        node_r._rate_hist = _deque([(0.0, 100.0), (1.5, 100.7)])
+        r_short = node_r._path_rate()
+        node_r._rate_hist = _deque([(0.0, 100.0)])
+        r_one = node_r._path_rate()
+        node_r._rate_hist = _deque([(0.0, 100.0), (10.0, 100.0)])
+        r_paused = node_r._path_rate()
+        node_r._rate_hist = _deque([(0.0, 100.0), (10.0, 105.0)])
+        _FakeNode.CLOCK["t"] = 3.0                       # the clock went back: a new simulation
+        node_r._sample_rate()
+        OUT26["rate_measure"] = (
+            rn26.RATE_WINDOW_S <= span26 < rn26.RATE_WINDOW_S + 10.0 + 1.0 and r_half == 0.5 and
+            r_short is None and r_one is None and r_paused == 0.0 and len(node_r._rate_hist) == 1,
+            f"span {span26} half {r_half} short {r_short} one {r_one} paused {r_paused} "
+            f"after a step back {len(node_r._rate_hist)}")
         _FakeNode.OVERRIDES = {"time_source": "sim"}
         OUT26["bad_value"] = raises(lambda: rn26.ReplannerNode(), SystemExit, "time_source")
 except Exception as exc:  # noqa: BLE001 - reported as a failure, with the traceback
@@ -305,6 +347,14 @@ for key, label in [("default_is_wall", "time_source default = wall (same records
                    ("ros_tagged", "time_source ros: every decision, request, status and end record, "
                                   "written and published, carries time_source ros"),
                    ("ros_times", "time_source ros: end.json times are node-clock seconds"),
+                   ("path_rate", "time_source ros with use_sim_time (/clock at 0.1x real time): the "
+                                 "decision time is counted in path seconds = wall seconds x the "
+                                 "measured 0.1; decision record, manifest and end.json say so"),
+                   ("path_only_sim", "time_source ros without use_sim_time, and time_source wall: no "
+                                     "rate is measured, wall seconds are counted, no path-second key"),
+                   ("rate_measure", "the measured rate: simulated seconds per wall second over the "
+                                    "last 20 wall seconds of ticks; none before 2 s of history; 0 "
+                                    "while the clock stands; history dropped when the clock goes back"),
                    ("bad_value", "an unknown time_source is refused at start-up")]:
     check(f"{label}", _ok(OUT26.get(key, False)), _why(OUT26.get(key, "")))
 if "exception" in OUT26:

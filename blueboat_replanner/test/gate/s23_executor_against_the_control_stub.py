@@ -312,6 +312,66 @@ check("G-1 under the node's clock: a decision whose computation used up the lead
       recL["timing"]["lead_left_s"] < exL.cfg.latency_margin_s and
       endL["decision_time_s"]["over_allowance"] == 1,
       f"{recL['epoch']} {recL['timing']} {exL.counts} {exL.state}")
+# The same decision counted in path seconds (MATH §11.3): under /clock the node gives the simulated
+# seconds per wall second, and the path parameter advances by at most 1 path-s per SIMULATED second.
+CONTACTS_R = [contact(1, 30, 30), contact(2, 90, 40, first_sector=3)]
+
+
+def rate_run(step_s, rate):
+    """G-1's C3 mission with a decision that takes `step_s` timer seconds and `path_rate` = `rate`
+    (a callable's reading; "unset" = no callable). Returns (executor, last record, end record)."""
+    exR, stR, clockR, grR = new_exec("C3", CONTACTS_R)
+    tickR = {"t": 0.0}
+
+    def timer_r():
+        tickR["t"] += step_s
+        return tickR["t"]
+
+    exR.timer = timer_r
+    if rate != "unset":
+        exR.path_rate = lambda: rate
+    fly(exR, stR, clockR, grR, exR.plan.t_end + 5, dt=1.0)
+    return exR, exR.records[-1], exR.end_record(0.0)
+
+
+exH, recH, endH = rate_run(2.5, 0.5)
+check("path seconds, simulation at half real speed: the 2.5 s decision that G-1 drops costs 1.25 "
+      "path-s, is sent and accepted; the record carries both times and the rate, and compares "
+      "the allowance in path seconds", recH["epoch"]["outcome"] == "sent" and
+      exH.counts["accepted"] == 2 and exH.state == "done" and
+      recH["timing"]["compute_s"] == 2.5 and recH["timing"]["compute_path_s"] == 1.25 and
+      recH["timing"]["path_rate"] == 0.5 and recH["timing"]["over_allowance"] is False and
+      recH["timing"]["lead_left_s"] >= exH.cfg.latency_margin_s,
+      f"{recH['epoch']} {recH['timing']} {exH.counts} {exH.state}")
+check("path seconds: the end record gives the path-second times beside the wall ones and counts "
+      "the over-allowance decisions in both", endH["decision_time_s"]["max"] == 2.5 and
+      endH["decision_time_s"]["path"] == {"n": 1, "mean": 1.25, "max": 1.25, "over_allowance": 0}
+      and endH["decision_time_s"]["over_allowance"] == 0 and
+      endH["decision_time_s"]["over_allowance_wall"] == 1, f"{endH['decision_time_s']}")
+exF, recF, endF = rate_run(1.5, 2.0)
+exU, recU, endU = rate_run(1.5, "unset")
+check("path seconds, simulation at twice real speed: a 1.5 s decision costs 3 path-s and is "
+      "dropped (missed_lead), while the same 1.5 s in wall seconds is sent",
+      recF["epoch"]["outcome"] == "missed_lead" and recF["timing"]["compute_path_s"] == 3.0 and
+      recF["timing"]["over_allowance"] is True and exF.counts["requests"] == 1 and
+      recU["epoch"]["outcome"] == "sent" and exU.counts["accepted"] == 2,
+      f"{recF['epoch']} {recF['timing']} | {recU['epoch']} {recU['timing']}")
+check("no rate callable: the timing block and the end record are the wall-clock ones, no "
+      "path-second key", set(recU["timing"]) == {"compute_s", "allowance_s", "over_allowance",
+                                                 "lead_left_s"} and
+      set(endU["decision_time_s"]) == {"n", "mean", "max", "allowance_s", "over_allowance"},
+      f"{recU['timing']} {endU['decision_time_s']}")
+bad_rates = [rate_run(2.5, r) for r in (None, float("nan"), -1.0)]
+check("a rate reading that is None, not finite or negative is no measurement: wall seconds are "
+      "counted (the 2.5 s decision is dropped) and no path-second key is written",
+      all(r[1]["epoch"]["outcome"] == "missed_lead" and "compute_path_s" not in r[1]["timing"]
+          and "path" not in r[2]["decision_time_s"] for r in bad_rates),
+      f"{[(r[1]['epoch']['outcome'], r[1]['timing']) for r in bad_rates]}")
+exZ, recZ, endZ = rate_run(2.5, 0.0)
+check("a rate of 0 (the simulation stood still through the whole window): the decision costs 0 "
+      "path-s and is sent", recZ["epoch"]["outcome"] == "sent" and
+      recZ["timing"]["compute_path_s"] == 0.0 and recZ["timing"]["path_rate"] == 0.0,
+      f"{recZ['epoch']} {recZ['timing']}")
 compiled = True
 for f in sorted((pk / "ros").glob("*.py")) + sorted((PKG_ROOT / "launch").glob("*.py")) + \
         [pk / "eval" / "emulator_node.py"]:

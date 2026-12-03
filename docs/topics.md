@@ -60,9 +60,12 @@ default; such records are byte-identical to those of before the parameter). With
 `time_source: ros` every decision, request, status, event and end record carries
 `"time_source": "ros"`, and those values are the node clock's seconds: simulated time under
 `use_sim_time`. `ros_time` is always Control's node clock, and `compute_s` always wall seconds.
-The manifest of a `ros` run also has `time_source`, `use_sim_time` and `started_clock` (the node
-clock at `~/start`); its `started_wall` stays the wall time. Control's own events in
-`events.jsonl` are stored as received.
+The manifest of a `ros` run also has `time_source`, `use_sim_time`, `started_clock` (the node
+clock at `~/start`) and `decision_time_unit` (`path_s` when the node clock is `/clock`, else
+`wall_s`; additive 2026-12-03); its `started_wall` stays the wall time. In a `path_s` run the
+status carries `path_rate`, the simulated seconds per wall second the node measured over its last
+20 wall seconds (null before 2 s of history). Control's own events in `events.jsonl` are stored
+as received.
 
 ### 5.1 `blueboat_replanner_decision/1`
 
@@ -104,12 +107,15 @@ clock at `~/start`); its `started_wall` stays the wall time. Control's own event
 `timing` says how long the policy took and what that left:
 - `compute_s`: wall seconds of the decision, measured by the node; null when the executor is
   driven without a clock (the gate, the dev loop);
-- `allowance_s`: `t_decide_s`, the time the trigger reserves for deciding; `over_allowance` is
-  `compute_s > allowance_s`. In a simulation slower than real time the comparison is
-  conservative (path time then advances by less than the wall time spent);
+- `allowance_s`: `t_decide_s`, the path time the trigger reserves for deciding; `over_allowance`
+  is `compute_s > allowance_s`;
 - `lead_left_s`: path seconds between Control's earliest allowed change point, aged by
   `compute_s`, and the change point. A REPLACE or STOP is sent only when it is at least
-  `latency_margin_s`; otherwise the epoch is `missed_lead` (DESIGN §5.2 rule 2).
+  `latency_margin_s`; otherwise the epoch is `missed_lead` (DESIGN §5.2 rule 2);
+- **when the node clock is `/clock`** (additive 2026-12-03; MATH §11.3) two more keys:
+  `path_rate`, the simulated seconds per wall second the node measured, and `compute_path_s` =
+  `compute_s` × `path_rate`. The ageing in `lead_left_s` and the comparison in `over_allowance`
+  then use `compute_path_s`. A record without these keys counted wall seconds.
 
 `pending.source` says how the evidence horizon was obtained (MATH §11.3): `stamp`,
 `stamp_before_history`, `t_lat:no_stamp`, `t_lat:no_clock` or `t_lat:clock_mismatch`.
@@ -178,7 +184,7 @@ grids arrive at all, and `grid_note` why the last one is not usable (for example
 | ↳ `plans/<k>-<id>.yaml` | `blueboat_trajectory/1`, **frame M**, `geo_anchor` = datum (θ 0), `loop: false` | write once each | yes |
 | ↳ `belief.json` | `blueboat_replanner_belief/1`: the grid the first path was planned on (datum, transform, classes, Belief's area, the model flags of `model_params_json`) | write once | yes |
 | ↳ `decisions.jsonl`, `requests.jsonl`, `status.jsonl`, `events.jsonl` | one JSON per line. A `requests.jsonl` line: `id`, `kind`, `change_point`, `n`, `sent` and, once answered, `answer` and `answered` (its arrival time). `events.jsonl` holds Control's events and this module's own (`blueboat_replanner_event/1`: `belief_restart`, `transform_jump`) | append | yes |
-| ↳ `end.json` | `blueboat_replanner_end/1`: final state, reason, counts, end τ and time (`wall_time`, on the node's time source, §5), and `decision_time_s` (`n`, `mean`, `max`, `allowance_s`, `over_allowance` = how many decisions took longer than the allowance; null when nothing was measured); written when the run reaches `done`, `failed`, `run_ended` or `stopped_holding`, else at shutdown | write once | yes |
+| ↳ `end.json` | `blueboat_replanner_end/1`: final state, reason, counts, end τ and time (`wall_time`, on the node's time source, §5), and `decision_time_s` (`n`, `mean`, `max` in wall seconds, `allowance_s`, `over_allowance` = how many decisions took longer than the allowance; in a `/clock` run also `path`: {`n`, `mean`, `max`, `over_allowance`} in path seconds, with `over_allowance` then the path-second count and `over_allowance_wall` the wall-second one; null when nothing was measured); written when the run reaches `done`, `failed`, `run_ended` or `stopped_holding`, else at shutdown | write once | yes |
 | world `metadata.yaml` (`blueboat_world_meta/1`) | read-only (E-36) | read | **no — `eval/` only** |
 | `eval/` results: `<root>/data/Replanner_eval/<name>/results.jsonl`, `summary.json`, `manifest.json` | JSONL (resumable) | write | no |
 

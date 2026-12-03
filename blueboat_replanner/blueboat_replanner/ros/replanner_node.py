@@ -15,9 +15,14 @@ time source, parameter `time_source`: `wall` (default, `time.time()`) or `ros` (
 `self.get_clock().now()`: `/clock` under `use_sim_time`, so a simulation slowed below real time or
 paused while a slow ping renders keeps every age and timeout in simulated seconds; without
 `use_sim_time` it is the system time, the same as `wall`). Records of a `ros` run carry
-`"time_source": "ros"`; a record without the key is wall time. The decision time stays on
-`time.perf_counter` (a wall measurement by design) and the run folder is named from the wall
-clock. The timers are rclpy's, on the node clock in either mode. The grid's header stamp
+`"time_source": "ros"`; a record without the key is wall time. The decision time is measured on
+`time.perf_counter` (wall seconds) and the run folder is named from the wall clock. When the node
+clock is `/clock` (`time_source: ros` with `use_sim_time`), the decision time is also counted in
+path seconds: the node measures how many simulated seconds pass per wall second (`_path_rate`,
+over the last `RATE_WINDOW_S` wall seconds of ticks) and the executor scales the compute time by
+it, because the path parameter advances by at most one path second per SIMULATED second. On the
+boat, and in every wall-clock run, a wall second is a path second and nothing is scaled.
+The timers are rclpy's, on the node clock in either mode. The grid's header stamp
 (Belief's evidence horizon, on the sonar-profile clock) is compared only with `ros_time` of
 Control's progress, which is Control's node clock: simulated time in Gazebo, wall time on the
 boat.
@@ -29,6 +34,7 @@ import json
 import math
 import os
 import time
+from collections import deque
 
 try:
     import rclpy
@@ -41,6 +47,11 @@ try:
 except ImportError:            # offline: the gate only compiles this file
     rclpy = None
     Node = object
+try:
+    from rclpy.executors import ExternalShutdownException
+except ImportError:            # no rclpy, or the gate's fake rclpy: nothing more to catch
+    class ExternalShutdownException(Exception):
+        """Stand-in for rclpy's exception of that name (raised by `spin` on SIGTERM)."""
 
 from ..core.config import Config
 from ..io.mission import load_c2_freeze, load_mission
@@ -50,6 +61,8 @@ from .adapters import BELIEF_TOPIC, grid_to_dict, parse_event, parse_progress
 from .executor import TERMINAL, Executor
 
 TIME_SOURCES = ("wall", "ros")
+RATE_WINDOW_S = 20.0      # wall seconds of ticks the simulation's speed is measured over
+RATE_MIN_SPAN_S = 2.0     # below this span of wall time there is no measurement yet
 
 
 def _yaw_of(q) -> float:
@@ -132,6 +145,12 @@ class ReplannerNode(Node):
         cfg = Config.from_dict({"planning_depth_m": 1.0, **base})
         self.client = _ServiceClient(self, UpdatePath)
         self.ex = Executor(cfg, self.client, timer=time.perf_counter)
+        # (wall seconds, node-clock seconds) at each tick, kept only when the node clock is
+        # /clock: the decision time is then counted in path seconds (MATH §11.3)
+        self._rate_hist = deque()
+        self.path_seconds = self.time_source == "ros" and self._use_sim_time() is True
+        if self.path_seconds:
+            self.ex.path_rate = self._path_rate
         self.rec = None
         self._last_state = None
         self._n_records = 0
@@ -173,6 +192,25 @@ class ReplannerNode(Node):
         if self.time_source == "ros":
             return self.get_clock().now().nanoseconds * 1e-9
         return time.time()
+
+    def _sample_rate(self) -> None:
+        """One (wall, node clock) pair per tick, the last `RATE_WINDOW_S` wall seconds kept."""
+        w, c = time.perf_counter(), self.get_clock().now().nanoseconds * 1e-9
+        h = self._rate_hist
+        if h and c < h[-1][1]:
+            h.clear()                       # the clock went back: another simulation
+        h.append((w, c))
+        while len(h) > 2 and w - h[1][0] >= RATE_WINDOW_S:
+            h.popleft()                     # the oldest pair kept is the last one at or beyond the window
+
+    def _path_rate(self):
+        """Simulated seconds per wall second over the kept ticks (the real-time factor the run
+        achieves), or None while there is no measurement: the executor then counts wall seconds,
+        which is the stricter reading for a simulation slower than real time."""
+        h = self._rate_hist
+        if len(h) < 2 or h[-1][0] - h[0][0] < RATE_MIN_SPAN_S:
+            return None
+        return max(0.0, (h[-1][1] - h[0][1]) / (h[-1][0] - h[0][0]))
 
     def _tag(self, rec: dict) -> dict:
         """A record as written and published: with `time_source: ros` a copy that names its
@@ -235,7 +273,9 @@ class ReplannerNode(Node):
                 if self.time_source != "wall":     # additive: the clock of every time below
                     manifest.update(started_wall=time.time(), started_clock=now,
                                     time_source=self.time_source,
-                                    use_sim_time=self._use_sim_time())
+                                    use_sim_time=self._use_sim_time(),
+                                    decision_time_unit=("path_s" if self.path_seconds
+                                                        else "wall_s"))
                 self.rec.write_once("manifest.json", manifest)
         resp.success, resp.message = bool(ok), msg
         return resp
@@ -254,6 +294,8 @@ class ReplannerNode(Node):
     # ------------------------------------------------------------- loop
     def _tick(self):
         now = self._now()
+        if self.path_seconds:
+            self._sample_rate()
         self.ex.tick(now)
         while self._n_records < len(self.ex.records):
             r = self._tag(self.ex.records[self._n_records])
@@ -350,6 +392,8 @@ class ReplannerNode(Node):
 
     def _status(self):
         s = self._tag(self.ex.status(self._now()))
+        if self.path_seconds:           # a /clock run: the simulation's measured speed (or None)
+            s["path_rate"] = self._path_rate()
         if self.rec:
             s["output_dir"] = self.rec.dir
             self.rec.append("status.jsonl", s)
@@ -363,8 +407,15 @@ def main(args=None):
     node = ReplannerNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass                    # SIGINT, or SIGTERM (what `ros2 launch` sends when its own
+        #                         standard input is a terminal): both end the run cleanly
+    except Exception:           # noqa: BLE001 - re-raised unless it is the shutdown itself
+        # SIGTERM between two waits: rclpy then raises RCLError ("the given context is not
+        # valid") instead of ExternalShutdownException. An error from `spin` once the context
+        # is shut down is that shutdown; any other error is raised as before.
+        if rclpy.ok():
+            raise
     finally:
         if node.rec:
             node._write_end(node._now())

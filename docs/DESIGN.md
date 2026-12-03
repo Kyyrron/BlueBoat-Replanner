@@ -202,7 +202,7 @@ E-01…E-19). **`ros/executor.py` is the only code that knows it.**
 |---|---|---|
 | lead_min | max(path_time + 0.1 s, 3 m / U_d) = 6.0 s for PID/LoS at 0.5 m/s | **Control, verified** (E-06) |
 | `min_change_point` | τ + lead_min, at 10 Hz and after every answer | **Control, verified** (E-11) |
-| τ rate | ≤ 1 path-s per s (governor), so path-second margins are conservative in wall time | **Control, verified** (E-14) |
+| τ rate | ≤ 1 path-s per s of Control's clock (governor), so path-second margins are conservative in wall time on the boat; under `/clock` the bound is per simulated second | **Control, verified** (E-14) |
 | Handling time; round trip | ≤ 2.2 ms; ≤ 2.9 ms | Control **[DOC]**, Gazebo-measured (E-24) |
 | T_decide | 2 s, a compute budget, not a guarantee | ours |
 | latency_margin | 2 path-s | ours |
@@ -234,6 +234,11 @@ E-01…E-19). **`ros/executor.py` is the only code that knows it.**
    c ≥ `min_change_point` + compute time + latency_margin. A decision that takes longer than
    about T_decide is thus dropped, never sent late. The decision record carries the compute
    time and the lead that was left (`timing`, topics.md §5.1).
+   **In path seconds.** The compute time is wall seconds. On the boat that is the bound on τ.
+   When the node clock is `/clock` (Gazebo: `use_sim_time:=true time_source:=ros`) the node
+   measures the simulated seconds per wall second and the executor ages by compute time × that
+   rate (`Executor.path_rate`, MATH §11.3; owner, 2026-12-03): a simulation at half real speed
+   gives the decision the path time the boat would give it.
 3. **One request outstanding.** No decision while one is pending.
 4. **Answer timeout** (5 s) — reconcile from progress and events:
    - `active_id == id` → accepted;

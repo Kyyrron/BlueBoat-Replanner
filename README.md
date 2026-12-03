@@ -12,8 +12,9 @@ a single pass of parallel lines. Right: C2, the baseline, two passes at right an
 twice as long; its duration is the time budget every other condition gets. The adaptive conditions
 start like these plans and insert revisits during the survey.*
 
-> **Caveats.** The Replanner has **never run on the boat**, and has run in Gazebo once (one C2
-> development run). The belief map's scores are not probabilities until a calibrated detector exists,
+> **Caveats.** The Replanner has **never run on the boat**. In Gazebo it has flown one C2
+> development run to its end and two partial runs with a trained detector; it has not yet changed a
+> path there. The belief map's scores are not probabilities until a calibrated detector exists,
 > so every decision built on them depends on placeholder scores, and every result is
 > model-conditional.
 

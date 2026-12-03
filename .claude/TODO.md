@@ -6,20 +6,19 @@ Gazebo and boat checks with their commands: `docs/LOCAL_CHECKLIST.md`.
 ## [P0] the owner's
 - [x] **Commit** the working tree (checked 2026-11-18: done; the tree is clean at `2f84a46`, which the
   superproject gitlink pins).
-- [ ] **Go-ahead for the ROS check on the new node code** (`.claude/tools/ros_check.sh`, isolated
-  domain, made-up inputs, no Gazebo, about 28 min): the node's changes of 2026-11-13 (C2 freeze
-  applied, pre-send area and junction checks, readiness, answer arrival time) have run offline
-  only (`REPORT.md` §F.1).
-- [ ] **The open decisions** of `docs/HANDOVER.md` §4, in particular the class → aspect family
-  map (RQ-6): until it exists, the bearing choice is inert for every detector class.
+- [x] **The ROS check on the new node code** (`.claude/tools/ros_check.sh`, isolated domain,
+  made-up inputs, no Gazebo, about 28 min): run on srv11 on 2026-12-02 and, on the present code,
+  on 2026-12-03: 42 checks, 0 failed (`LOCAL_CHECKLIST.md` L-X).
+- [ ] **The open decisions** of `docs/HANDOVER.md` §4. The class → aspect family map (RQ-6) was
+  given on 2026-12-03, with "soft" read as the `plate` row.
 
 ## [P0] blocking a thesis result
 - [ ] **Control's real path update, live** (L-C1…L-C4). Go-ahead needed.
 - [ ] **Gazebo missions** L-G1…L-G4 (C2, C4, stop test), in a built world since R-3 landed
   (2026-11-18, RQ-1 done; `LOCAL_CHECKLIST.md` L-G), with `use_sim_time:=true time_source:=ros`.
   They give the decision time under load (decision 1) from `end.json` and the decision records.
-  **L-G1 done 2026-11-18** (one C2 development run; the chain ran end to end). Open: L-G2 (C4,
-  where a decision record shows `source: stamp`), L-G3 (stop), L-G4.
+  **L-G1 done 2026-11-18** (one C2 development run; the chain ran end to end). Open: L-G2 (a C4
+  path update accepted during a run; `source: stamp` was seen on 2026-12-02), L-G3 (stop), L-G4.
 - [ ] **0.5 m/s achieved in Gazebo** without τ throttling (L-K3), and 3 m arcs tracked (L-K4).
 - [ ] **Real-water authority** (DESIGN §12 O-7): a supervised dry run after Control's own
   on-water path-update test.
